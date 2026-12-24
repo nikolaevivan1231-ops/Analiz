@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Баккара — анализатор</title>
+<style>
+  :root { --bg:#111; --card:#1c1c1e; --fg:#eee; --muted:#888; --ok:#2ecc71; --bad:#e74c3c; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--fg); padding:12px; }
+  h1 { font-size:18px; margin:0 0 10px; }
+  h3 { font-size:14px; margin:16px 0 6px; }
+  textarea { width:100%; height:180px; background:var(--card); color:var(--fg); border:1px solid #333; border-radius:10px; padding:10px; font-size:13px; font-family:monospace; }
+  .row { display:flex; gap:8px; align-items:center; margin:10px 0; flex-wrap:wrap; }
+  button { background:#0a84ff; color:#fff; border:0; border-radius:10px; padding:10px 14px; font-size:14px; }
+  button.secondary { background:#333; }
+  pre { background:var(--card); border:1px solid #333; border-radius:10px; padding:10px; font-size:13px; overflow:auto; white-space:pre-wrap; }
+  .muted { color:var(--muted); font-size:12px; }
+  .stat { font-size:13px; margin:6px 0; }
+  .ok { color:var(--ok); } .bad { color:var(--bad); }
+  .hist-item { background:var(--card); border:1px solid #333; border-radius:10px; padding:8px 10px; margin-bottom:8px; }
+  .hist-item .head { font-size:12px; color:var(--muted); margin-bottom:4px; }
+  .hist-item pre { margin:0; max-height:160px; }
+</style>
+</head>
+<body>
+<h1>Баккара — анализатор</h1>
+<p class="muted">Вставь статистику: строки вида <code>#N541. ✅3(2♣️K♠️A♥️) - 2(10♥️J♦️2♦️)</code></p>
+<textarea id="input" placeholder="Статистика Баккара:
+#N541. ✅3(2♣️K♠️A♥️) - 2(10♥️J♦️2♦️)
+#T5"></textarea>
+<div class="row">
+  <button id="run">Анализировать</button>
+  <button id="copy" class="secondary">Копировать столбик</button>
+  <button id="clear" class="secondary">Очистить</button>
+</div>
+<div id="stats" class="stat"></div>
+
+<h3>Текущий столбик (N+1 → масть)</h3>
+<pre id="out"></pre>
+
+<h3>Отброшенные кандидаты</h3>
+<pre id="rej"></pre>
+
+<h3>История</h3>
+<div id="history"></div>
+
+<script>
+// ---------- Парсер ----------
+function parseCards(s) {
+  return s.split(/[,，\s]+/).filter(Boolean).map(c => {
+    const m = c.match(/([♠♥♦♣])/);
+    return { text: c, suit: m ? m[1] : null };
+  });
+}
+
+function parseStats(text) {
+  const games = [];
+  const lines = text.split(/\r?\n/);
+  let cur = null;
+  const reN = /#N(\d+)/;
+  for (const line of lines) {
+    const mN = line.match(reN);
+    if (mN) {
+      if (cur) games.push(cur);
+      cur = { n: parseInt(mN[1],10), pCards: null, bCards: null, pScore: null, bScore: null };
+      const groups = [...line.matchAll(/\(([^)]*)\)/g)].map(g => g[1]);
+      if (groups[0]) cur.pCards = parseCards(groups[0]);
+      if (groups[1]) cur.bCards = parseCards(groups[1]);
+      const before = line.split(/\(/)[0];
+      const sc = before.match(/(\d+)\s*$/);
+      if (sc) cur.pScore = parseInt(sc[1],10);
+      const after = line.split(/\)\s*[-🔰]\s*/)[1] || "";
+      const sc2 = after.match(/(\d+)\s*\(/);
+      if (sc2) cur.bScore = parseInt(sc2[1],10);
+    }
+  }
+  if (cur) games.push(cur);
+  return games.filter(g => g.pCards && g.bCards);
+}
+
+// ---------- Алгоритм ----------
+function analyze(games) {
+  const byN = new Map(games.map(g => [g.n, g]));
+  const isTie = x => x.pScore != null && x.bScore != null && x.pScore === x.bScore;
+
+  const candidates = [];
+  const rejected = [];
+
+  for (const g of games) {
+    if (!(g.pCards.length === 3 && g.bCards.length === 3)) continue;
+
+    let flag = null;
+    if (isTie(g)) flag = "ничья в самой игре";
+    if (!flag) {
+      for (const d of [-2,-1,1,2]) {
+        const x = byN.get(g.n + d);
+        if (x && isTie(x)) { flag = `ничья в #${x.n}`; break; }
+      }
+    }
+    if (!flag) {
+      for (const d of [-3,-2,-1,1,2,3]) {
+        const x = byN.get(g.n + d);
+        if (x && x.pCards.length === 2 && x.bCards.length === 3) {
+          flag = `2/3 в #${x.n}`; break;
+        }
+      }
+    }
+    if (flag) { rejected.push({ n: g.n, reason: flag }); continue; }
+    candidates.push(g);
+  }
+
+  // строки N+1 → масть
+  let rows = candidates.map(g => ({ n: g.n + 1, suit: g.pCards[0].suit, src: g.n }));
+
+  // обязательно: убираем соседние номера, оставляем первого в паре
+  const kept = [];
+  for (const r of rows) {
+    if (kept.length && r.n - kept[kept.length-1].n === 1) continue;
+    kept.push(r);
+  }
+  const removedNeighbors = rows.filter(r => !kept.includes(r)).map(r => r.n);
+
+  return { rows: kept, rejected, removedNeighbors };
+}
+
+// ---------- UI ----------
+const $ = id => document.getElementById(id);
+const HIST_KEY = "baccara_history";
+const CUR_KEY = "baccara_current";
+
+function saveHistory(rows, rejected) {
+  const hist = JSON.parse(localStorage.getItem(HIST_KEY) || "[]");
+  hist.unshift({
+    ts: Date.now(),
+    rows: rows.map(r => `${r.n} → ${r.suit}`),
+    rejected: rejected.map(r => `#${r.n}: ${r.reason}`)
+  });
+  localStorage.setItem(HIST_KEY, JSON.stringify(hist.slice(0, 50)));
+  renderHistory();
+}
+
+function renderHistory() {
+  const hist = JSON.parse(localStorage.getItem(HIST_KEY) || "[]");
+  const el = $("history");
+  if (!hist.length) { el.innerHTML = '<div class="muted">Пока пусто</div>'; return; }
+  el.innerHTML = hist.map((h, i) => {
+    const d = new Date(h.ts).toLocaleString("ru-RU");
+    return `<div class="hist-item">
+      <div class="head">${d} · строк: ${h.rows.length}</div>
+      <pre>${h.rows.join("\n")}</pre>
+    </div>`;
+  }).join("");
+}
+
+$("run").onclick = () => {
+  const games = parseStats($("input").value);
+  const { rows, rejected, removedNeighbors } = analyze(games);
+  $("out").textContent = rows.map(r => `${r.n} → ${r.suit}`).join("\n");
+  $("rej").textContent = rejected.map(r => `#${r.n}: ${r.reason}`).join("\n") || "—";
+  $("stats").innerHTML =
+    `Игр: <b>${games.length}</b> · кандидатов 3/3: <b>${rows.length + rejected.length + removedNeighbors.length}</b> · ` +
+    `<span class="ok">в столбик: ${rows.length}</span> · ` +
+    `<span class="bad">отброшено по red flag: ${rejected.length}</span> · ` +
+    `убрано соседних: ${removedNeighbors.length}`;
+  localStorage.setItem(CUR_KEY, $("out").textContent);
+  saveHistory(rows, rejected);
+};
+
+$("copy").onclick = async () => {
+  try {
+    await navigator.clipboard.writeText($("out").textContent);
+    $("copy").textContent = "Скопировано";
+    setTimeout(() => $("copy").textContent = "Копировать столбик", 1200);
+  } catch(e) {}
+};
+
+$("clear").onclick = () => {
+  $("input").value = ""; $("out").textContent = ""; $("rej").textContent = ""; $("stats").textContent = "";
+};
+
+$("input").value = localStorage.getItem("baccara_input") || "";
+$("input").addEventListener("input", () => localStorage.setItem("baccara_input", $("input").value));
+renderHistory();
+</script>
+</body>
+</html>
