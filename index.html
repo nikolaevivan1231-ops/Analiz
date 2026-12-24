@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Баккара — анализатор</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#0a84ff">
 <style>
   :root { --bg:#111; --card:#1c1c1e; --fg:#eee; --muted:#888; --ok:#2ecc71; --bad:#e74c3c; }
   * { box-sizing: border-box; }
@@ -110,10 +112,9 @@ function analyze(games) {
     candidates.push(g);
   }
 
-  // строки N+1 → масть
   let rows = candidates.map(g => ({ n: g.n + 1, suit: g.pCards[0].suit, src: g.n }));
 
-  // обязательно: убираем соседние номера, оставляем первого в паре
+  // Обязательно: убираем соседние номера, оставляем первого в паре
   const kept = [];
   for (const r of rows) {
     if (kept.length && r.n - kept[kept.length-1].n === 1) continue;
@@ -144,7 +145,7 @@ function renderHistory() {
   const hist = JSON.parse(localStorage.getItem(HIST_KEY) || "[]");
   const el = $("history");
   if (!hist.length) { el.innerHTML = '<div class="muted">Пока пусто</div>'; return; }
-  el.innerHTML = hist.map((h, i) => {
+  el.innerHTML = hist.map(h => {
     const d = new Date(h.ts).toLocaleString("ru-RU");
     return `<div class="hist-item">
       <div class="head">${d} · строк: ${h.rows.length}</div>
@@ -182,6 +183,11 @@ $("clear").onclick = () => {
 $("input").value = localStorage.getItem("baccara_input") || "";
 $("input").addEventListener("input", () => localStorage.setItem("baccara_input", $("input").value));
 renderHistory();
+
+// PWA
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}
 </script>
 </body>
 </html>
